@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>منصة المعاهد الصحية</title>
+<style>
+body{font-family:Tahoma,Arial,sans-serif;margin:0;background:#f4f6f9;color:#222}
+header{background:#1f4e78;color:#fff;padding:12px 20px;display:flex;justify-content:space-between;align-items:center}
+main{padding:20px;max-width:1200px;margin:auto}
+.card{background:#fff;border-radius:8px;padding:16px;margin-bottom:18px;box-shadow:0 1px 3px #0001;overflow-x:auto}
+input,select,button{padding:8px;margin:4px;font-size:15px;max-width:100%}
+button{background:#1f4e78;color:#fff;border:0;border-radius:5px;cursor:pointer}
+button.danger{background:#b03a2e} button.light{background:#ddd;color:#222}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{border:1px solid #ddd;padding:6px;text-align:center} th{background:#eaf0f7}
+.msg{color:#b03a2e;min-height:20px} .ok{color:#1e7b34}
+</style>
+</head>
+<body>
+<header>
+  <b>منصة المعاهد الصحية</b>
+  <span><span id="who"></span>
+  <button class="light" id="logout" style="display:none" onclick="logout()">خروج</button></span>
+</header>
+<main>
+  <div id="login" class="card" style="max-width:380px;margin:40px auto">
+    <h3>تسجيل الدخول</h3>
+    <input id="lu" placeholder="اسم المستخدم (كود المعهد)" style="width:90%"><br>
+    <input id="lp" type="password" placeholder="كلمة المرور" style="width:90%"><br>
+    <button onclick="login()">دخول</button>
+    <div class="msg" id="lmsg"></div>
+  </div>
+  <div id="app" style="display:none"></div>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script>
+const SUPABASE_URL = "https://yseulnhymrtuqwcuzmnf.supabase.co";
+const SUPABASE_ANON_KEY = "sb_publishable_zqNBq7SuT_sHa-3GV9P-WA_dLl99jX_";
+
+const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const YEAR = "2026-2027";
+const STU_FIELDS = [
+  ["academic_no","الرقم الأكاديمي"],["full_name","اسم الطالب"],["gender","الجنس"],
+  ["governorate","المحافظة"],["qualification","المؤهل"],["special
