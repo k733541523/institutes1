@@ -45,4 +45,185 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt
 const YEAR = "2026-2027";
 const STU_FIELDS = [
   ["academic_no","الرقم الأكاديمي"],["full_name","اسم الطالب"],["gender","الجنس"],
-  ["governorate","المحافظة"],["qualification","المؤهل"],["special
+  ["governorate","المحافظة"],["qualification","المؤهل"],["specialty","التخصص"],
+  ["level","المستوى"],["enrollment_status","حالة القيد"],["academic_year","العام الدراسي"]
+];
+let profile = null;
+
+async function login() {
+  const u = $("lu").value.trim().toLowerCase();
+  const email = u.includes("@") ? u : `${u}@example.com`;
+  const { error } = await sb.auth.signInWithPassword({ email, password: $("lp").value });
+  if (error) { $("lmsg").textContent = "فشل الدخول: " + error.message; return; }
+  start();
+}
+
+async function logout() { await sb.auth.signOut(); location.reload(); }
+
+async function start() {
+  const { data: { user } } = await sb.auth.getUser();
+  if (!user) return;
+  const { data, error } = await sb.from("profiles")
+    .select("role,institute_id").eq("user_id", user.id).maybeSingle();
+  if (error) { $("lmsg").textContent = "خطأ في قراءة الصلاحية: " + error.message; return; }
+  if (!data) { $("lmsg").textContent = "لا يوجد صف صلاحية لهذا المستخدم"; await sb.auth.signOut(); return; }
+  let inst = null;
+  if (data.institute_id) {
+    const r = await sb.from("institutes").select("name,code").eq("id", data.institute_id).maybeSingle();
+    inst = r.data;
+  }
+  profile = { ...data, institutes: inst };
+  $("login").style.display = "none";
+  $("app").style.display = "block";
+  $("logout").style.display = "inline-block";
+  $("who").textContent = data.role === "admin" ? "إدارة المعاهد" : (inst?.name || "");
+  data.role === "admin" ? adminView() : instituteView();
+}
+
+/* ---------- واجهة المعهد ---------- */
+function instituteView() {
+  $("app").innerHTML = `
+    <div class="card"><h3>إضافة طالب</h3>
+      ${STU_FIELDS.map(([k, l]) =>
+        `<input id="s_${k}" placeholder="${l}" ${k === "academic_year" ? `value="${YEAR}"` : ""}>`).join("")}
+      <br><button onclick="addStudent()">حفظ الطالب</button>
+      <div class="msg" id="smsg"></div>
+    </div>
+    <div class="card"><h3>إضافة درجة</h3>
+      <select id="gstu"></select>
+      <input id="gcourse" placeholder="المادة">
+      <input id="gsem" placeholder="الفصل / السنة">
+      <input id="gscore" type="number" placeholder="الدرجة">
+      <input id="gmax" type="number" value="100" placeholder="من">
+      <button onclick="addGrade()">حفظ الدرجة</button>
+      <div class="msg" id="gmsg"></div>
+    </div>
+    <div class="card"><h3>طلاب المعهد</h3><div id="slist"></div></div>
+    <div class="card"><h3>الدرجات المُدخلة</h3><div id="glist"></div></div>
+    <p>ملاحظة: بعد الحفظ لا يمكن التعديل أو الحذف من هذه الصفحة. للتعديل تواصل مع إدارة المعاهد.</p>`;
+  loadInstituteData();
+}
+
+async function loadInstituteData() {
+  const { data: students = [] } = await sb.from("students")
+    .select("id,academic_no,full_name,specialty,level,academic_year").order("created_at");
+  $("gstu").innerHTML = students.map(s => `<option value="${s.id}">${esc(s.full_name)}</option>`).join("");
+  $("slist").innerHTML = students.length ? table(
+    ["الرقم الأكاديمي","الاسم","التخصص","المستوى","العام"],
+    students.map(s => [s.academic_no, s.full_name, s.specialty, s.level, s.academic_year])
+  ) : "لا يوجد طلاب بعد";
+
+  const { data: grades = [] } = await sb.from("grades")
+    .select("course,semester,score,max_score,students(full_name)").order("created_at", { ascending: false });
+  $("glist").innerHTML = grades.length ? table(
+    ["الطالب","المادة","الفصل","الدرجة"],
+    grades.map(g => [g.students?.full_name, g.course, g.semester, `${g.score} / ${g.max_score}`])
+  ) : "لا توجد درجات بعد";
+}
+
+async function addStudent() {
+  const row = { institute_id: profile.institute_id };
+  for (const [k] of STU_FIELDS) row[k] = $("s_" + k).value.trim() || null;
+  row.academic_year ||= YEAR;
+  if (!row.full_name || !row.specialty) { $("smsg").className = "msg"; $("smsg").textContent = "الاسم والتخصص مطلوبان"; return; }
+  const { error } = await sb.from("students").insert(row);
+  if (error) { $("smsg").className = "msg"; $("smsg").textContent = "تعذر الحفظ: " + error.message; return; }
+  $("smsg").className = "msg ok"; $("smsg").textContent = "تم حفظ الطالب";
+  STU_FIELDS.forEach(([k]) => { if (k !== "academic_year") $("s_" + k).value = ""; });
+  loadInstituteData();
+}
+
+async function addGrade() {
+  const row = {
+    institute_id: profile.institute_id,
+    student_id: $("gstu").value,
+    course: $("gcourse").value.trim(),
+    semester: $("gsem").value.trim(),
+    score: Number($("gscore").value),
+    max_score: Number($("gmax").value || 100)
+  };
+  if (!row.student_id || !row.course || !row.semester || $("gscore").value === "") {
+    $("gmsg").className = "msg"; $("gmsg").textContent = "أكمل جميع الحقول"; return;
+  }
+  const { error } = await sb.from("grades").insert(row);
+  if (error) { $("gmsg").className = "msg"; $("gmsg").textContent = "تعذر الحفظ: " + error.message; return; }
+  $("gmsg").className = "msg ok"; $("gmsg").textContent = "تم حفظ الدرجة";
+  $("gcourse").value = ""; $("gscore").value = "";
+  loadInstituteData();
+}
+
+/* ---------- واجهة الإدارة ---------- */
+async function adminView() {
+  $("app").innerHTML = `
+    <div class="card"><h3>المعاهد</h3><div id="ilist"></div></div>
+    <div class="card"><h3>الطلاب</h3>
+      <select id="fi" onchange="loadAdminStudents()"><option value="">كل المعاهد</option></select>
+      <div id="alist"></div></div>
+    <div class="card"><h3>الدرجات</h3><div id="glist"></div></div>
+    <p>إعادة تعيين كلمات المرور تتم من لوحة Supabase وليس من هذه الصفحة.</p>`;
+
+  const { data: insts = [] } = await sb.from("institutes").select("id,code,name,governorate").order("code");
+  $("ilist").innerHTML = table(["الكود","الاسم","المحافظة"], insts.map(i => [i.code, i.name, i.governorate]));
+  $("fi").insertAdjacentHTML("beforeend", insts.map(i => `<option value="${i.id}">${esc(i.name)}</option>`).join(""));
+  loadAdminStudents();
+  loadAdminGrades();
+}
+
+async function loadAdminStudents() {
+  const f = $("fi").value;
+  let q = sb.from("students").select("id,academic_no,full_name,specialty,enrollment_status,institutes(name)").order("created_at");
+  if (f) q = q.eq("institute_id", f);
+  const { data = [] } = await q;
+  $("alist").innerHTML = data.length ? `<table><tr><th>المعهد</th><th>الرقم</th><th>الاسم</th><th>التخصص</th><th>الحالة</th><th></th></tr>${
+    data.map(s => `<tr><td>${esc(s.institutes?.name)}</td><td>${esc(s.academic_no)}</td><td>${esc(s.full_name)}</td>
+      <td>${esc(s.specialty)}</td><td>${esc(s.enrollment_status)}</td>
+      <td><button class="light" onclick="editStudent('${s.id}')">تعديل</button>
+      <button class="danger" onclick="deleteStudent('${s.id}')">حذف</button></td></tr>`).join("")}</table>` : "لا يوجد طلاب";
+}
+
+async function editStudent(id) {
+  const name = prompt("اسم الطالب:"); if (name === null) return;
+  const status = prompt("حالة القيد:"); if (status === null) return;
+  const { error } = await sb.from("students").update({ full_name: name.trim(), enrollment_status: status.trim() }).eq("id", id);
+  if (error) alert("تعذر التعديل: " + error.message);
+  loadAdminStudents();
+}
+
+async function deleteStudent(id) {
+  if (!confirm("حذف الطالب وكل درجاته نهائياً؟")) return;
+  await sb.from("students").delete().eq("id", id);
+  loadAdminStudents(); loadAdminGrades();
+}
+
+async function loadAdminGrades() {
+  const { data = [] } = await sb.from("grades")
+    .select("id,course,semester,score,max_score,students(full_name),institutes(name)").order("created_at", { ascending: false }).limit(300);
+  $("glist").innerHTML = data.length ? `<table><tr><th>المعهد</th><th>الطالب</th><th>المادة</th><th>الفصل</th><th>الدرجة</th><th></th></tr>${
+    data.map(g => `<tr><td>${esc(g.institutes?.name)}</td><td>${esc(g.students?.full_name)}</td><td>${esc(g.course)}</td>
+      <td>${esc(g.semester)}</td><td>${g.score} / ${g.max_score}</td>
+      <td><button class="light" onclick="editGrade('${g.id}', ${g.score})">تعديل</button>
+      <button class="danger" onclick="deleteGrade('${g.id}')">حذف</button></td></tr>`).join("")}</table>` : "لا توجد درجات";
+}
+
+async function editGrade(id, current) {
+  const v = prompt("الدرجة الجديدة:", current); if (v === null || v === "") return;
+  await sb.from("grades").update({ score: Number(v) }).eq("id", id);
+  loadAdminGrades();
+}
+
+async function deleteGrade(id) {
+  if (!confirm("حذف هذه الدرجة؟")) return;
+  await sb.from("grades").delete().eq("id", id);
+  loadAdminGrades();
+}
+
+/* ---------- مساعد ---------- */
+function table(heads, rows) {
+  return `<table><tr>${heads.map(h => `<th>${esc(h)}</th>`).join("")}</tr>${
+    rows.map(r => `<tr>${r.map(c => `<td>${esc(c)}</td>`).join("")}</tr>`).join("")}</table>`;
+}
+
+sb.auth.getSession().then(({ data }) => { if (data.session) start(); });
+</script>
+</body>
+</html>
