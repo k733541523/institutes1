@@ -100,15 +100,15 @@ function instituteView() {
       <button onclick="addGrade()">حفظ الدرجة</button>
       <div class="msg" id="gmsg"></div>
     </div>
-        <div class="card"><h3>طلاب المعهد حسب التخصص</h3>
+    <div class="card"><h3>طلاب المعهد حسب التخصص</h3>
       <select id="sfilter" onchange="renderInstituteStudents()"></select>
+      <input id="isearch" placeholder="بحث بالاسم أو الرقم الأكاديمي" oninput="renderInstituteStudents()" style="width:90%">
       <div id="slist"></div></div>
     <div class="card"><h3>الدرجات المُدخلة</h3><div id="glist"></div></div>
     <p>ملاحظة: بعد الحفظ لا يمكن التعديل أو الحذف من هذه الصفحة. للتعديل تواصل مع إدارة المعاهد.</p>`;
   loadInstituteData();
 }
-
-let allStudents = [];
+  let allStudents = [];
 async function loadInstituteData() {
   const { data: students = [] } = await sb.from("students")
     .select("id,academic_no,full_name,specialty,level,academic_year").order("created_at");
@@ -125,9 +125,17 @@ async function loadInstituteData() {
   $("glist").innerHTML = renderGrades(grades, "inst");
 }
 
+function matchQ(s, q) {
+  if (!q) return true;
+  q = q.trim().toLowerCase();
+  return String(s.full_name || "").toLowerCase().includes(q) ||
+         String(s.academic_no || "").toLowerCase().includes(q);
+}
+
 function renderInstituteStudents() {
   const f = $("sfilter").value;
-  const list = f ? allStudents.filter(s => s.specialty === f) : allStudents;
+  const q = $("isearch") ? $("isearch").value : "";
+  const list = (f ? allStudents.filter(s => s.specialty === f) : allStudents).filter(s => matchQ(s, q));
   $("gstu").innerHTML = list.map(s => `<option value="${s.id}">${esc(s.full_name)}</option>`).join("");
   $("slist").innerHTML = list.length ? table(
     ["الرقم الأكاديمي","الاسم","التخصص","المستوى","العام"],
@@ -177,6 +185,7 @@ async function adminView() {
       <select id="fi" onchange="loadAdminStudents();loadAdminGrades()"><option value="">كل المعاهد</option></select>
     </div>
     <div class="card"><h3 id="spectitle"></h3>
+      <input id="asearch" placeholder="بحث بالاسم أو الرقم الأكاديمي" oninput="renderAdminStudents()" style="width:90%">
       <div id="bydist"></div>
       <div id="alist"></div>
     </div>
@@ -198,36 +207,44 @@ async function adminView() {
 }
 
 function renderTabs() {
-    $("tabs").innerHTML = SPECS.map((s, i) =>
+  $("tabs").innerHTML = SPECS.map((s, i) =>
     `<button class="${s === curSpec ? "" : "light"}" onclick="pickSpec(${i})">${esc(s)} (${COUNTS[s]})</button>`).join("");
 }
 
 function pickSpec(i) {
-  curSpec = SPECS[i];
+    curSpec = SPECS[i];
   renderTabs();
   loadAdminStudents();
   loadAdminGrades();
 }
 
+let ADMIN_STUDENTS = [];
 async function loadAdminStudents() {
   $("spectitle").textContent = curSpec ? `التخصص: ${curSpec}` : "لا توجد تخصصات بعد";
-  if (!curSpec) { $("alist").innerHTML = ""; $("bydist").innerHTML = ""; return; }
+  if (!curSpec) { ADMIN_STUDENTS = []; $("alist").innerHTML = ""; $("bydist").innerHTML = ""; return; }
   let q = sb.from("students")
     .select("id,academic_no,full_name,level,enrollment_status,institutes(name)")
     .eq("specialty", curSpec).order("created_at");
   const f = $("fi").value;
   if (f) q = q.eq("institute_id", f);
   const { data = [] } = await q;
+  ADMIN_STUDENTS = data;
 
   const byInst = {};
   data.forEach(s => { const n = s.institutes?.name || "-"; byInst[n] = (byInst[n] || 0) + 1; });
   $("bydist").innerHTML = table(["المعهد","عدد الطلاب"], Object.entries(byInst).sort().map(([n, c]) => [n, c]));
+  renderAdminStudents();
+}
 
+function renderAdminStudents() {
+  const q = $("asearch") ? $("asearch").value : "";
+  const data = ADMIN_STUDENTS.filter(s => matchQ(s, q));
   $("alist").innerHTML = data.length ? `<table><tr><th>المعهد</th><th>الرقم</th><th>الاسم</th><th>المستوى</th><th>الحالة</th><th></th></tr>${
     data.map(s => `<tr><td>${esc(s.institutes?.name)}</td><td>${esc(s.academic_no)}</td><td>${esc(s.full_name)}</td>
       <td>${esc(s.level)}</td><td>${esc(s.enrollment_status)}</td>
       <td><button class="light" onclick="editStudent('${s.id}')">تعديل</button>
-      <button class="danger" onclick="deleteStudent('${s.id}')">حذف</button></td></tr>`).join("")}</table>` : "لا يوجد طلاب في هذا التخصص";
+      <button class="danger" onclick="deleteStudent('${s.id}')">حذف</button></td></tr>`).join("")}</table>`
+    : (ADMIN_STUDENTS.length ? "لا توجد نتائج مطابقة للبحث" : "لا يوجد طلاب في هذا التخصص");
 }
 
 async function editStudent(id) {
