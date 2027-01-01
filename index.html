@@ -99,7 +99,8 @@ function instituteView() {
       <input id="gmax" type="number" value="100" placeholder="من">
       <button onclick="addGrade()">حفظ الدرجة</button>
       <div class="msg" id="gmsg"></div>
-    </div>    <div class="card"><h3>طلاب المعهد حسب التخصص</h3>
+    </div>
+        <div class="card"><h3>طلاب المعهد حسب التخصص</h3>
       <select id="sfilter" onchange="renderInstituteStudents()"></select>
       <div id="slist"></div></div>
     <div class="card"><h3>الدرجات المُدخلة</h3><div id="glist"></div></div>
@@ -195,7 +196,9 @@ async function adminView() {
   loadAdminStudents();
   loadAdminGrades();
 }
-  $("tabs").innerHTML = SPECS.map((s, i) =>
+
+function renderTabs() {
+    $("tabs").innerHTML = SPECS.map((s, i) =>
     `<button class="${s === curSpec ? "" : "light"}" onclick="pickSpec(${i})">${esc(s)} (${COUNTS[s]})</button>`).join("");
 }
 
