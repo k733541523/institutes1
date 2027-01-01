@@ -120,6 +120,7 @@ function instituteView() {
       <button onclick="uploadExcel()">رفع الطلاب</button>
       <div class="msg" id="xmsg"></div>
     </div>
+    <div class="card"><h3>ملخص المعهد</h3><div id="isummary"></div></div>
     <div class="card"><h3>الطلاب المتكررون وحالتهم</h3><div id="dupl"></div></div>
     <div class="card"><h3>طلاب المعهد حسب التخصص</h3>
       <select id="sfilter" onchange="renderInstituteStudents()"></select>
@@ -144,6 +145,8 @@ async function loadInstituteData() {
   $("sfilter").innerHTML = `<option value="">كل التخصصات (${students.length})</option>` +
     specs.map(sp => `<option value="${esc(sp)}">${esc(sp)} (${students.filter(s => s.specialty === sp).length})</option>`).join("");
   if (specs.includes(cur)) $("sfilter").value = cur;
+  const t = classify(students);
+  $("isummary").textContent = `إجمالي الطلاب: ${t.total} | مستجدون: ${t.newS} | خريجون: ${t.grad} | غير مصنفين: ${t.other}`;
   renderInstituteStudents();
   renderDuplicates();
 
@@ -152,8 +155,20 @@ async function loadInstituteData() {
   $("glist").innerHTML = renderGrades(grades, "inst");
 }
 
+function classify(list) {
+  const isGrad = s => !!s.graduation_year || s.category === "خريج من الأعوام السابقة";
+  const total = list.length;
+  const grad = list.filter(isGrad).length;
+  const newS = list.filter(s => !isGrad(s) && s.category === "مستجد").length;
+  return { total, newS, grad, other: total - newS - grad };
+}
+
+function quadName(s) {
+  return normName(s).split(" ").filter(Boolean).slice(0, 4).join(" ");
+}
+
 function sKey(no, name, spec, year) {
-  return no ? `${no}|${year}` : `n:${normName(name)}|${spec}|${year}`;
+  return `n:${quadName(name)}`;
 }
 
 function normName(s) {
@@ -165,12 +180,10 @@ function dupGroups(list) {
   const parent = list.map((_, i) => i);
   const find = i => (parent[i] === i ? i : (parent[i] = find(parent[i])));
   const union = (a, b) => { parent[find(a)] = find(b); };
-  const byName = {}, byNo = {};
+  const byName = {};
   list.forEach((s, i) => {
-    const n = normName(s.full_name);
+    const n = quadName(s.full_name);
     if (n) { if (byName[n] !== undefined) union(i, byName[n]); else byName[n] = i; }
-    const no = String(s.academic_no || "").trim();
-    if (no) { if (byNo[no] !== undefined) union(i, byNo[no]); else byNo[no] = i; }
   });
   const groups = {};
   list.forEach((s, i) => { (groups[find(i)] ||= []).push(s); });
@@ -272,49 +285,78 @@ async function readExcelFile() {
   if (!f) { setX("اختر ملف Excel أولاً", "msg"); return null; }
   const buf = await f.arrayBuffer();
   const wb = XLSX.read(buf, { type: "array" });
-  const ws = wb.Sheets[wb.SheetNames[0]];
-  const rows = XLSX.utils.sheet_to_json(ws, { defval: "", raw: false });
-  const labelToKey = Object.fromEntries(STU_FIELDS.map(([k, l]) => [l, k]));
   const isGrad = $("xtype").value === "grad";
   const gy = $("xgradyear").value;
-  return rows.map(r => {
-    const o = {};
-    for (const [h, v] of Object.entries(r)) {
-      const k = labelToKey[String(h).trim()];
-      if (k) o[k] = String(v).trim() || null;
+  const out = [];
+  for (const sn of wb.SheetNames) {
+    const ws = wb.Sheets[sn];
+    const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, defval: "", raw: false });
+    const hi = aoa.findIndex(r => r.some(c => String(c).includes("اسم الطالب")));
+    if (hi < 0) continue;
+    const hdr = aoa[hi].map(h => String(h).trim());
+    const colOf = keys => hdr.findIndex(h => keys.some(k => h.includes(k)));
+    const cNo = colOf(["الرقم"]);
+    const cName = colOf(["اسم الطالب"]);
+    const cGen = colOf(["الجنس"]);
+    const cSpec = colOf(["التخصص"]);
+    let sheetSpec = "";
+    for (let r = 0; r < hi && !sheetSpec; r++) {
+      const c = aoa[r].findIndex(x => String(x).trim() === "القسم");
+      if (c >= 0) sheetSpec = String(aoa[r].slice(c + 1).find(x => String(x).trim()) || "").trim();
     }
-    if (isGrad) {
-      o.academic_year = `خريج ${gy}`;
-      o.enrollment_status = "خريج";
-      o.graduation_year = gy;
+    if (!sheetSpec) sheetSpec = sn.trim();
+    for (let r = hi + 1; r < aoa.length; r++) {
+      const row = aoa[r];
+      const name = cName >= 0 ? String(row[cName] || "").trim() : "";
+      if (!name) continue;
+      const specVal = cSpec >= 0 ? String(row[cSpec] || "").trim() : "";
+      const o = {
+        academic_no: cNo >= 0 ? (String(row[cNo] || "").trim() || null) : null,
+        full_name: name,
+        gender: cGen >= 0 ? (String(row[cGen] || "").trim() || null) : null,
+        specialty: specVal || sheetSpec,
+        academic_year: null
+      };
+      if (isGrad) {
+        o.academic_year = `خريج ${gy}`;
+        o.enrollment_status = "خريج";
+        o.graduation_year = gy;
+      }
+      out.push(o);
     }
-    return o;
-  });
+  }
+  return out;
 }
 
 async function previewExcel() {
   const rows = await readExcelFile();
   if (!rows) return;
-  const valid = rows.filter(r => r.full_name && r.specialty);
-  const existing = new Set(allStudents.map(s => sKey(s.academic_no, s.full_name, s.specialty, s.academic_year)));
-  let dup = 0;
-  valid.forEach(r => { if (existing.has(sKey(r.academic_no, r.full_name, r.specialty, r.academic_year || YEAR))) dup++; });
-  pendingRows = valid;
-  setX(`عدد الصفوف: ${rows.length} | جديدة: ${valid.length - dup} | مكررة (ستُصنّف كـ ${$("xdupcat").value}): ${dup} | غير صالحة: ${rows.length - valid.length}`, "msg ok");
+  const dbKeys = new Set(allStudents.map(s => sKey(s.academic_no, s.full_name, s.specialty, s.academic_year)));
+  const seen = new Set();
+  let fresh = 0, dup = 0, inFileDup = 0;
+  rows.forEach(r => {
+    const key = sKey(r.academic_no, r.full_name, r.specialty, r.academic_year || YEAR);
+    if (seen.has(key)) { inFileDup++; return; }
+    seen.add(key);
+    if (dbKeys.has(key)) dup++; else fresh++;
+  });
+  pendingRows = rows;
+  setX(`عدد الصفوف: ${rows.length} | جديدة: ${fresh} | مكررة مع المسجل (ستُصنّف كـ ${$("xdupcat").value}): ${dup} | مكررة داخل الملف (ستُتجاهل): ${inFileDup}`, "msg ok");
 }
 
 async function uploadExcel() {
   if (!pendingRows.length) { setX("اضغط معاينة أولاً", "msg"); return; }
   const dupCat = $("xdupcat").value;
-  const keyToId = new Map(allStudents.map(s => [sKey(s.academic_no, s.full_name, s.specialty, s.academic_year), s.id]));
-  const existing = new Set(keyToId.keys());
+  const dbMap = new Map(allStudents.map(s => [sKey(s.academic_no, s.full_name, s.specialty, s.academic_year), s.id]));
+  const seen = new Set();
   const toInsert = [];
   const dupIds = [];
   for (const r of pendingRows) {
     const year = r.academic_year || YEAR;
     const key = sKey(r.academic_no, r.full_name, r.specialty, year);
-    if (existing.has(key)) { dupIds.push(keyToId.get(key)); continue; }
-    existing.add(key);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (dbMap.has(key)) { dupIds.push(dbMap.get(key)); continue; }
     toInsert.push({
       institute_id: profile.institute_id,
       academic_no: r.academic_no || null,
@@ -354,6 +396,7 @@ let SPECS = [], COUNTS = {}, curSpec = "";
 async function adminView() {
   $("app").innerHTML = `
     <div class="card"><h3>المعاهد</h3><div id="ilist"></div></div>
+    <div class="card"><h3>ملخص الطلاب لكل معهد</h3><div id="isumAdmin"></div></div>
     <div class="card"><h3>المعاهد الحكومية</h3><div id="govcard"></div></div>
     <div class="card"><h3>التخصصات</h3>
       <div id="tabs"></div>
@@ -379,6 +422,8 @@ async function adminView() {
   const { data: everyone = [] } = await sb.from("students")
     .select("id,academic_no,full_name,specialty,academic_year,category,enrollment_status,graduation_year,institute_id,institutes(name)");
   ADMIN_ALL = everyone;
+  $("isumAdmin").innerHTML = table(["المعهد","الإجمالي","مستجدون","خريجون","غير مصنفين"],
+    insts.map(i => { const c = classify(everyone.filter(s => s.institute_id === i.id)); return [i.name, c.total, c.newS, c.grad, c.other]; }));
   $("dupInst").insertAdjacentHTML("beforeend", insts.map(i => `<option value="${i.id}">${esc(i.name)}</option>`).join(""));
   renderAdminDup();
   const gov = insts.filter(i => i.sector === "حكومي");
