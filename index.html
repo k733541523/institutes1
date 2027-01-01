@@ -177,8 +177,9 @@ function dupGroups(list) {
   return Object.values(groups).filter(g => g.length > 1);
 }
 
-function dupTable(list, withInst) {
-  const groups = dupGroups(list);
+function dupTable(list, withInst, onlyMulti) {
+  let groups = dupGroups(list);
+  if (onlyMulti) groups = groups.filter(g => new Set(g.map(s => s.institute_id)).size > 1);
   if (!groups.length) return "لا يوجد طلاب متكررون";
   return table(
     ["الاسم","الرقم الأكاديمي","عدد السجلات","حالة كل سجل"],
@@ -195,8 +196,9 @@ let ADMIN_ALL = [];
 function renderAdminDup() {
   const inst = $("dupInst") ? $("dupInst").value : "";
   const q = $("dupq") ? $("dupq").value : "";
+  const multi = $("dupMulti") ? $("dupMulti").checked : false;
   const list = ADMIN_ALL.filter(s => (!inst || s.institute_id === inst) && matchQ(s, q));
-  $("admdup").innerHTML = dupTable(list, true);
+  $("admdup").innerHTML = dupTable(list, true, multi);
 }
 
 function renderDuplicates() {
@@ -364,6 +366,7 @@ async function adminView() {
     </div>
     <div class="card"><h3>الطلاب المتكررون (كل المعاهد)</h3>
       <select id="dupInst" onchange="renderAdminDup()"><option value="">كل المعاهد</option></select>
+      <label><input type="checkbox" id="dupMulti" onchange="renderAdminDup()"> المسجلون في أكثر من معهد فقط</label><br>
       <input id="dupq" placeholder="بحث في المكررين بالاسم أو الرقم الأكاديمي" oninput="renderAdminDup()" style="width:90%">
       <div id="admdup"></div></div>
     <div class="card"><h3>درجات هذا التخصص</h3><div id="glist"></div></div>
