@@ -152,6 +152,10 @@ async function loadInstituteData() {
   $("glist").innerHTML = renderGrades(grades, "inst");
 }
 
+function sKey(no, name, spec, year) {
+  return no ? `${no}|${year}` : `n:${normName(name)}|${spec}|${year}`;
+}
+
 function normName(s) {
   return String(s || "").replace(/[\u064B-\u0652]/g, "").replace(/[إأآ]/g, "ا")
     .replace(/ى/g, "ي").replace(/ة/g, "ه").replace(/\s+/g, " ").trim();
@@ -185,6 +189,14 @@ function dupTable(list, withInst) {
       g.map(s => `${withInst ? (s.institutes?.name || "") + " - " : ""}${s.specialty} (${s.academic_year}) - ${s.category || s.enrollment_status || "غير محدد"}`).join(" | ")
     ])
   );
+}
+
+let ADMIN_ALL = [];
+function renderAdminDup() {
+  const inst = $("dupInst") ? $("dupInst").value : "";
+  const q = $("dupq") ? $("dupq").value : "";
+  const list = ADMIN_ALL.filter(s => (!inst || s.institute_id === inst) && matchQ(s, q));
+  $("admdup").innerHTML = dupTable(list, true);
 }
 
 function renderDuplicates() {
@@ -282,9 +294,9 @@ async function previewExcel() {
   const rows = await readExcelFile();
   if (!rows) return;
   const valid = rows.filter(r => r.full_name && r.specialty);
-  const existing = new Set(allStudents.map(s => `${s.academic_no}|${s.academic_year}`));
+  const existing = new Set(allStudents.map(s => sKey(s.academic_no, s.full_name, s.specialty, s.academic_year)));
   let dup = 0;
-  valid.forEach(r => { if (r.academic_no && existing.has(`${r.academic_no}|${r.academic_year || YEAR}`)) dup++; });
+  valid.forEach(r => { if (existing.has(sKey(r.academic_no, r.full_name, r.specialty, r.academic_year || YEAR))) dup++; });
   pendingRows = valid;
   setX(`عدد الصفوف: ${rows.length} | جديدة: ${valid.length - dup} | مكررة (ستُصنّف كـ ${$("xdupcat").value}): ${dup} | غير صالحة: ${rows.length - valid.length}`, "msg ok");
 }
@@ -292,15 +304,15 @@ async function previewExcel() {
 async function uploadExcel() {
   if (!pendingRows.length) { setX("اضغط معاينة أولاً", "msg"); return; }
   const dupCat = $("xdupcat").value;
-  const keyToId = new Map(allStudents.map(s => [`${s.academic_no}|${s.academic_year}`, s.id]));
+  const keyToId = new Map(allStudents.map(s => [sKey(s.academic_no, s.full_name, s.specialty, s.academic_year), s.id]));
   const existing = new Set(keyToId.keys());
   const toInsert = [];
   const dupIds = [];
   for (const r of pendingRows) {
     const year = r.academic_year || YEAR;
-    const key = `${r.academic_no}|${year}`;
-    if (r.academic_no && existing.has(key)) { dupIds.push(keyToId.get(key)); continue; }
-    if (r.academic_no) existing.add(key);
+    const key = sKey(r.academic_no, r.full_name, r.specialty, year);
+    if (existing.has(key)) { dupIds.push(keyToId.get(key)); continue; }
+    existing.add(key);
     toInsert.push({
       institute_id: profile.institute_id,
       academic_no: r.academic_no || null,
@@ -350,7 +362,10 @@ async function adminView() {
       <div id="bydist"></div>
       <div id="alist"></div>
     </div>
-    <div class="card"><h3>الطلاب المتكررون (كل المعاهد)</h3><div id="admdup"></div></div>
+    <div class="card"><h3>الطلاب المتكررون (كل المعاهد)</h3>
+      <select id="dupInst" onchange="renderAdminDup()"><option value="">كل المعاهد</option></select>
+      <input id="dupq" placeholder="بحث في المكررين بالاسم أو الرقم الأكاديمي" oninput="renderAdminDup()" style="width:90%">
+      <div id="admdup"></div></div>
     <div class="card"><h3>درجات هذا التخصص</h3><div id="glist"></div></div>
     <p>إعادة تعيين كلمات المرور تتم من لوحة Supabase وليس من هذه الصفحة.</p>`;
 
@@ -360,7 +375,9 @@ async function adminView() {
 
   const { data: everyone = [] } = await sb.from("students")
     .select("id,academic_no,full_name,specialty,academic_year,category,enrollment_status,graduation_year,institute_id,institutes(name)");
-  $("admdup").innerHTML = dupTable(everyone, true);
+  ADMIN_ALL = everyone;
+  $("dupInst").insertAdjacentHTML("beforeend", insts.map(i => `<option value="${i.id}">${esc(i.name)}</option>`).join(""));
+  renderAdminDup();
   const gov = insts.filter(i => i.sector === "حكومي");
   $("govcard").innerHTML = gov.length ? table(
     ["الكود","المعهد","المحافظة","عدد الطلاب","عدد الخريجين"],
