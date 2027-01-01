@@ -103,11 +103,24 @@ function instituteView() {
     </div>
     <div class="card"><h3>رفع كشف طلاب (Excel)</h3>
       <button class="light" onclick="tplDownload()">تحميل القالب</button><br>
+      <select id="xtype" onchange="$('xgradyear').style.display = this.value === 'grad' ? 'inline-block' : 'none'">
+        <option value="cur">كشف طلاب حاليين</option>
+        <option value="grad">كشف خريجين</option>
+      </select>
+      <select id="xgradyear" style="display:none">
+        <option>2020</option><option>2021</option><option>2022</option><option>2023</option>
+        <option>2024</option><option>2025</option><option>2026</option>
+      </select><br>
+      <div id="gradcount" style="font-size:13px;color:#555;margin:4px"></div>
+      <div>تصنيف الطلاب المكررين:
+        <select id="xdupcat"><option>مستجد</option><option>خريج من الأعوام السابقة</option></select>
+      </div>
       <input type="file" id="xfile" accept=".xlsx,.xls" onchange="pendingRows=[];setX('','msg')">
       <button onclick="previewExcel()">معاينة</button>
       <button onclick="uploadExcel()">رفع الطلاب</button>
       <div class="msg" id="xmsg"></div>
     </div>
+    <div class="card"><h3>الطلاب المتكررون وحالتهم</h3><div id="dupl"></div></div>
     <div class="card"><h3>طلاب المعهد حسب التخصص</h3>
       <select id="sfilter" onchange="renderInstituteStudents()"></select>
       <input id="isearch" placeholder="بحث بالاسم أو الرقم الأكاديمي" oninput="renderInstituteStudents()" style="width:90%">
@@ -120,18 +133,62 @@ function instituteView() {
 let allStudents = [];
 async function loadInstituteData() {
   const { data: students = [] } = await sb.from("students")
-    .select("id,academic_no,full_name,specialty,level,academic_year").order("created_at");
+    .select("id,academic_no,full_name,specialty,level,academic_year,graduation_year,category,enrollment_status").order("created_at");
   allStudents = students;
+  const gc = {};
+  students.forEach(s => { if (s.graduation_year) gc[s.graduation_year] = (gc[s.graduation_year] || 0) + 1; });
+  const gys = Object.keys(gc).sort();
+  $("gradcount").textContent = "عدد الخريجين حسب السنة: " + (gys.length ? gys.map(y => `${y}: ${gc[y]}`).join(" | ") : "لا يوجد بعد");
   const specs = [...new Set(students.map(s => s.specialty).filter(Boolean))].sort();
   const cur = $("sfilter").value;
   $("sfilter").innerHTML = `<option value="">كل التخصصات (${students.length})</option>` +
     specs.map(sp => `<option value="${esc(sp)}">${esc(sp)} (${students.filter(s => s.specialty === sp).length})</option>`).join("");
   if (specs.includes(cur)) $("sfilter").value = cur;
   renderInstituteStudents();
+  renderDuplicates();
 
   const { data: grades = [] } = await sb.from("grades")
     .select("course,semester,score,max_score,students(full_name)").order("created_at", { ascending: false });
   $("glist").innerHTML = renderGrades(grades, "inst");
+}
+
+function normName(s) {
+  return String(s || "").replace(/[\u064B-\u0652]/g, "").replace(/[إأآ]/g, "ا")
+    .replace(/ى/g, "ي").replace(/ة/g, "ه").replace(/\s+/g, " ").trim();
+}
+
+function dupGroups(list) {
+  const parent = list.map((_, i) => i);
+  const find = i => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+  const union = (a, b) => { parent[find(a)] = find(b); };
+  const byName = {}, byNo = {};
+  list.forEach((s, i) => {
+    const n = normName(s.full_name);
+    if (n) { if (byName[n] !== undefined) union(i, byName[n]); else byName[n] = i; }
+    const no = String(s.academic_no || "").trim();
+    if (no) { if (byNo[no] !== undefined) union(i, byNo[no]); else byNo[no] = i; }
+  });
+  const groups = {};
+  list.forEach((s, i) => { (groups[find(i)] ||= []).push(s); });
+  return Object.values(groups).filter(g => g.length > 1);
+}
+
+function dupTable(list, withInst) {
+  const groups = dupGroups(list);
+  if (!groups.length) return "لا يوجد طلاب متكررون";
+  return table(
+    ["الاسم","الرقم الأكاديمي","عدد السجلات","حالة كل سجل"],
+    groups.map(g => [
+      g[0].full_name,
+      [...new Set(g.map(s => s.academic_no).filter(Boolean))].join("، ") || "-",
+      g.length,
+      g.map(s => `${withInst ? (s.institutes?.name || "") + " - " : ""}${s.specialty} (${s.academic_year}) - ${s.category || s.enrollment_status || "غير محدد"}`).join(" | ")
+    ])
+  );
+}
+
+function renderDuplicates() {
+  $("dupl").innerHTML = dupTable(allStudents, false);
 }
 
 function matchQ(s, q) {
@@ -147,8 +204,8 @@ function renderInstituteStudents() {
   const list = (f ? allStudents.filter(s => s.specialty === f) : allStudents).filter(s => matchQ(s, q));
   $("gstu").innerHTML = list.map(s => `<option value="${s.id}">${esc(s.full_name)}</option>`).join("");
   $("slist").innerHTML = list.length ? table(
-    ["الرقم الأكاديمي","الاسم","التخصص","المستوى","العام"],
-    list.map(s => [s.academic_no, s.full_name, s.specialty, s.level, s.academic_year])
+    ["الرقم الأكاديمي","الاسم","التخصص","المستوى","العام","التصنيف"],
+    list.map(s => [s.academic_no, s.full_name, s.specialty, s.level, s.academic_year, s.category || "-"])
   ) : "لا يوجد طلاب في هذا التخصص";
 }
 
@@ -204,11 +261,18 @@ async function readExcelFile() {
   const ws = wb.Sheets[wb.SheetNames[0]];
   const rows = XLSX.utils.sheet_to_json(ws, { defval: "", raw: false });
   const labelToKey = Object.fromEntries(STU_FIELDS.map(([k, l]) => [l, k]));
+  const isGrad = $("xtype").value === "grad";
+  const gy = $("xgradyear").value;
   return rows.map(r => {
     const o = {};
     for (const [h, v] of Object.entries(r)) {
       const k = labelToKey[String(h).trim()];
       if (k) o[k] = String(v).trim() || null;
+    }
+    if (isGrad) {
+      o.academic_year = `خريج ${gy}`;
+      o.enrollment_status = "خريج";
+      o.graduation_year = gy;
     }
     return o;
   });
@@ -222,18 +286,20 @@ async function previewExcel() {
   let dup = 0;
   valid.forEach(r => { if (r.academic_no && existing.has(`${r.academic_no}|${r.academic_year || YEAR}`)) dup++; });
   pendingRows = valid;
-  setX(`عدد الصفوف: ${rows.length} | صالحة: ${valid.length} | مكررة مع المسجل: ${dup} | غير صالحة (بلا اسم أو تخصص): ${rows.length - valid.length}`, "msg ok");
+  setX(`عدد الصفوف: ${rows.length} | جديدة: ${valid.length - dup} | مكررة (ستُصنّف كـ ${$("xdupcat").value}): ${dup} | غير صالحة: ${rows.length - valid.length}`, "msg ok");
 }
 
 async function uploadExcel() {
   if (!pendingRows.length) { setX("اضغط معاينة أولاً", "msg"); return; }
-  const existing = new Set(allStudents.map(s => `${s.academic_no}|${s.academic_year}`));
+  const dupCat = $("xdupcat").value;
+  const keyToId = new Map(allStudents.map(s => [`${s.academic_no}|${s.academic_year}`, s.id]));
+  const existing = new Set(keyToId.keys());
   const toInsert = [];
-  let skipped = 0;
+  const dupIds = [];
   for (const r of pendingRows) {
     const year = r.academic_year || YEAR;
     const key = `${r.academic_no}|${year}`;
-    if (r.academic_no && existing.has(key)) { skipped++; continue; }
+    if (r.academic_no && existing.has(key)) { dupIds.push(keyToId.get(key)); continue; }
     if (r.academic_no) existing.add(key);
     toInsert.push({
       institute_id: profile.institute_id,
@@ -245,7 +311,9 @@ async function uploadExcel() {
       specialty: r.specialty,
       level: r.level || null,
       enrollment_status: r.enrollment_status || null,
-      academic_year: year
+      academic_year: year,
+      graduation_year: r.graduation_year ? Number(r.graduation_year) : null,
+      category: dupCat
     });
   }
   let ok = 0; const errs = [];
@@ -254,8 +322,15 @@ async function uploadExcel() {
     const { error } = await sb.from("students").insert(batch);
     if (error) errs.push(error.message); else ok += batch.length;
   }
+  let cls = 0;
+  for (let i = 0; i < dupIds.length; i += 50) {
+    const part = dupIds.slice(i, i + 50);
+    const res = await Promise.all(part.map(id => sb.from("students").update({ category: dupCat }).eq("id", id)));
+    cls += res.filter(x => !x.error).length;
+    res.forEach(x => { if (x.error) errs.push(x.error.message); });
+  }
   pendingRows = [];
-  setX(`تم رفع ${ok} طالباً، وتجاهل ${skipped} مكرراً` + (errs.length ? ` | أخطاء: ${errs[0]}` : ""), errs.length ? "msg" : "msg ok");
+  setX(`تم رفع ${ok} طالباً جديداً، وصُنّف ${cls} مكرراً كـ"${dupCat}"` + (errs.length ? ` | أخطاء: ${errs[0]}` : ""), errs.length ? "msg" : "msg ok");
   loadInstituteData();
 }
 
@@ -265,6 +340,7 @@ let SPECS = [], COUNTS = {}, curSpec = "";
 async function adminView() {
   $("app").innerHTML = `
     <div class="card"><h3>المعاهد</h3><div id="ilist"></div></div>
+    <div class="card"><h3>المعاهد الحكومية</h3><div id="govcard"></div></div>
     <div class="card"><h3>التخصصات</h3>
       <div id="tabs"></div>
       <select id="fi" onchange="loadAdminStudents();loadAdminGrades()"><option value="">كل المعاهد</option></select>
@@ -274,14 +350,26 @@ async function adminView() {
       <div id="bydist"></div>
       <div id="alist"></div>
     </div>
+    <div class="card"><h3>الطلاب المتكررون (كل المعاهد)</h3><div id="admdup"></div></div>
     <div class="card"><h3>درجات هذا التخصص</h3><div id="glist"></div></div>
     <p>إعادة تعيين كلمات المرور تتم من لوحة Supabase وليس من هذه الصفحة.</p>`;
 
-  const { data: insts = [] } = await sb.from("institutes").select("id,code,name,governorate").order("code");
-  $("ilist").innerHTML = table(["الكود","الاسم","المحافظة"], insts.map(i => [i.code, i.name, i.governorate]));
+  const { data: insts = [] } = await sb.from("institutes").select("id,code,name,governorate,sector").order("code");
+  $("ilist").innerHTML = table(["الكود","الاسم","المحافظة","القطاع"], insts.map(i => [i.code, i.name, i.governorate, i.sector || "أهلي"]));
   $("fi").insertAdjacentHTML("beforeend", insts.map(i => `<option value="${i.id}">${esc(i.name)}</option>`).join(""));
 
-  const { data: all = [] } = await sb.from("students").select("specialty");
+  const { data: everyone = [] } = await sb.from("students")
+    .select("id,academic_no,full_name,specialty,academic_year,category,enrollment_status,graduation_year,institute_id,institutes(name)");
+  $("admdup").innerHTML = dupTable(everyone, true);
+  const gov = insts.filter(i => i.sector === "حكومي");
+  $("govcard").innerHTML = gov.length ? table(
+    ["الكود","المعهد","المحافظة","عدد الطلاب","عدد الخريجين"],
+    gov.map(i => {
+      const l = everyone.filter(s => s.institute_id === i.id);
+      return [i.code, i.name, i.governorate, l.filter(s => !s.graduation_year).length, l.filter(s => s.graduation_year).length];
+    })
+  ) : "لا توجد معاهد حكومية";
+  const all = everyone;
   COUNTS = {};
   all.forEach(x => { if (x.specialty) COUNTS[x.specialty] = (COUNTS[x.specialty] || 0) + 1; });
   SPECS = Object.keys(COUNTS).sort();
@@ -308,7 +396,7 @@ async function loadAdminStudents() {
   $("spectitle").textContent = curSpec ? `التخصص: ${curSpec}` : "لا توجد تخصصات بعد";
   if (!curSpec) { ADMIN_STUDENTS = []; $("alist").innerHTML = ""; $("bydist").innerHTML = ""; return; }
   let q = sb.from("students")
-    .select("id,academic_no,full_name,level,enrollment_status,institutes(name)")
+    .select("id,academic_no,full_name,level,enrollment_status,category,institutes(name)")
     .eq("specialty", curSpec).order("created_at");
   const f = $("fi").value;
   if (f) q = q.eq("institute_id", f);
@@ -324,9 +412,9 @@ async function loadAdminStudents() {
 function renderAdminStudents() {
   const q = $("asearch") ? $("asearch").value : "";
   const data = ADMIN_STUDENTS.filter(s => matchQ(s, q));
-  $("alist").innerHTML = data.length ? `<table><tr><th>المعهد</th><th>الرقم</th><th>الاسم</th><th>المستوى</th><th>الحالة</th><th></th></tr>${
+  $("alist").innerHTML = data.length ? `<table><tr><th>المعهد</th><th>الرقم</th><th>الاسم</th><th>المستوى</th><th>الحالة</th><th>التصنيف</th><th></th></tr>${
     data.map(s => `<tr><td>${esc(s.institutes?.name)}</td><td>${esc(s.academic_no)}</td><td>${esc(s.full_name)}</td>
-      <td>${esc(s.level)}</td><td>${esc(s.enrollment_status)}</td>
+      <td>${esc(s.level)}</td><td>${esc(s.enrollment_status)}</td><td>${esc(s.category || "-")}</td>
       <td><button class="light" onclick="editStudent('${s.id}')">تعديل</button>
       <button class="danger" onclick="deleteStudent('${s.id}')">حذف</button></td></tr>`).join("")}</table>`
     : (ADMIN_STUDENTS.length ? "لا توجد نتائج مطابقة للبحث" : "لا يوجد طلاب في هذا التخصص");
