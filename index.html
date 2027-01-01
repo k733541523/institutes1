@@ -38,7 +38,6 @@ th,td{border:1px solid #ddd;padding:6px;text-align:center} th{background:#eaf0f7
 <script>
 const SUPABASE_URL = "https://yseulnhymrtuqwcuzmnf.supabase.co";
 const SUPABASE_ANON_KEY = "sb_publishable_zqNBq7SuT_sHa-3GV9P-WA_dLl99jX_";
-
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -92,33 +91,47 @@ function instituteView() {
     <div class="card"><h3>إضافة درجة</h3>
       <select id="gstu"></select>
       <input id="gcourse" placeholder="المادة">
-      <input id="gsem" placeholder="الفصل / السنة">
+      <select id="gyear">
+        <option>السنة الأولى</option><option>السنة الثانية</option><option>السنة الثالثة</option>
+      </select>
+      <select id="gterm"><option>الفصل الأول</option><option>الفصل الثاني</option></select>
       <input id="gscore" type="number" placeholder="الدرجة">
       <input id="gmax" type="number" value="100" placeholder="من">
       <button onclick="addGrade()">حفظ الدرجة</button>
       <div class="msg" id="gmsg"></div>
-    </div>
-    <div class="card"><h3>طلاب المعهد</h3><div id="slist"></div></div>
+    </div>    <div class="card"><h3>طلاب المعهد حسب التخصص</h3>
+      <select id="sfilter" onchange="renderInstituteStudents()"></select>
+      <div id="slist"></div></div>
     <div class="card"><h3>الدرجات المُدخلة</h3><div id="glist"></div></div>
     <p>ملاحظة: بعد الحفظ لا يمكن التعديل أو الحذف من هذه الصفحة. للتعديل تواصل مع إدارة المعاهد.</p>`;
   loadInstituteData();
 }
 
+let allStudents = [];
 async function loadInstituteData() {
   const { data: students = [] } = await sb.from("students")
     .select("id,academic_no,full_name,specialty,level,academic_year").order("created_at");
-  $("gstu").innerHTML = students.map(s => `<option value="${s.id}">${esc(s.full_name)}</option>`).join("");
-  $("slist").innerHTML = students.length ? table(
-    ["الرقم الأكاديمي","الاسم","التخصص","المستوى","العام"],
-    students.map(s => [s.academic_no, s.full_name, s.specialty, s.level, s.academic_year])
-  ) : "لا يوجد طلاب بعد";
+  allStudents = students;
+  const specs = [...new Set(students.map(s => s.specialty).filter(Boolean))].sort();
+  const cur = $("sfilter").value;
+  $("sfilter").innerHTML = `<option value="">كل التخصصات (${students.length})</option>` +
+    specs.map(sp => `<option value="${esc(sp)}">${esc(sp)} (${students.filter(s => s.specialty === sp).length})</option>`).join("");
+  if (specs.includes(cur)) $("sfilter").value = cur;
+  renderInstituteStudents();
 
   const { data: grades = [] } = await sb.from("grades")
     .select("course,semester,score,max_score,students(full_name)").order("created_at", { ascending: false });
-  $("glist").innerHTML = grades.length ? table(
-    ["الطالب","المادة","الفصل","الدرجة"],
-    grades.map(g => [g.students?.full_name, g.course, g.semester, `${g.score} / ${g.max_score}`])
-  ) : "لا توجد درجات بعد";
+  $("glist").innerHTML = renderGrades(grades, "inst");
+}
+
+function renderInstituteStudents() {
+  const f = $("sfilter").value;
+  const list = f ? allStudents.filter(s => s.specialty === f) : allStudents;
+  $("gstu").innerHTML = list.map(s => `<option value="${s.id}">${esc(s.full_name)}</option>`).join("");
+  $("slist").innerHTML = list.length ? table(
+    ["الرقم الأكاديمي","الاسم","التخصص","المستوى","العام"],
+    list.map(s => [s.academic_no, s.full_name, s.specialty, s.level, s.academic_year])
+  ) : "لا يوجد طلاب في هذا التخصص";
 }
 
 async function addStudent() {
@@ -138,11 +151,11 @@ async function addGrade() {
     institute_id: profile.institute_id,
     student_id: $("gstu").value,
     course: $("gcourse").value.trim(),
-    semester: $("gsem").value.trim(),
+    semester: `${$("gyear").value} - ${$("gterm").value}`,
     score: Number($("gscore").value),
     max_score: Number($("gmax").value || 100)
   };
-  if (!row.student_id || !row.course || !row.semester || $("gscore").value === "") {
+  if (!row.student_id || !row.course || $("gscore").value === "") {
     $("gmsg").className = "msg"; $("gmsg").textContent = "أكمل جميع الحقول"; return;
   }
   const { error } = await sb.from("grades").insert(row);
@@ -153,32 +166,65 @@ async function addGrade() {
 }
 
 /* ---------- واجهة الإدارة ---------- */
+let SPECS = [], COUNTS = {}, curSpec = "";
+
 async function adminView() {
   $("app").innerHTML = `
     <div class="card"><h3>المعاهد</h3><div id="ilist"></div></div>
-    <div class="card"><h3>الطلاب</h3>
-      <select id="fi" onchange="loadAdminStudents()"><option value="">كل المعاهد</option></select>
-      <div id="alist"></div></div>
-    <div class="card"><h3>الدرجات</h3><div id="glist"></div></div>
+    <div class="card"><h3>التخصصات</h3>
+      <div id="tabs"></div>
+      <select id="fi" onchange="loadAdminStudents();loadAdminGrades()"><option value="">كل المعاهد</option></select>
+    </div>
+    <div class="card"><h3 id="spectitle"></h3>
+      <div id="bydist"></div>
+      <div id="alist"></div>
+    </div>
+    <div class="card"><h3>درجات هذا التخصص</h3><div id="glist"></div></div>
     <p>إعادة تعيين كلمات المرور تتم من لوحة Supabase وليس من هذه الصفحة.</p>`;
 
   const { data: insts = [] } = await sb.from("institutes").select("id,code,name,governorate").order("code");
   $("ilist").innerHTML = table(["الكود","الاسم","المحافظة"], insts.map(i => [i.code, i.name, i.governorate]));
   $("fi").insertAdjacentHTML("beforeend", insts.map(i => `<option value="${i.id}">${esc(i.name)}</option>`).join(""));
+
+  const { data: all = [] } = await sb.from("students").select("specialty");
+  COUNTS = {};
+  all.forEach(x => { if (x.specialty) COUNTS[x.specialty] = (COUNTS[x.specialty] || 0) + 1; });
+  SPECS = Object.keys(COUNTS).sort();
+  if (!curSpec || !SPECS.includes(curSpec)) curSpec = SPECS[0] || "";
+  renderTabs();
+  loadAdminStudents();
+  loadAdminGrades();
+}
+  $("tabs").innerHTML = SPECS.map((s, i) =>
+    `<button class="${s === curSpec ? "" : "light"}" onclick="pickSpec(${i})">${esc(s)} (${COUNTS[s]})</button>`).join("");
+}
+
+function pickSpec(i) {
+  curSpec = SPECS[i];
+  renderTabs();
   loadAdminStudents();
   loadAdminGrades();
 }
 
 async function loadAdminStudents() {
+  $("spectitle").textContent = curSpec ? `التخصص: ${curSpec}` : "لا توجد تخصصات بعد";
+  if (!curSpec) { $("alist").innerHTML = ""; $("bydist").innerHTML = ""; return; }
+  let q = sb.from("students")
+    .select("id,academic_no,full_name,level,enrollment_status,institutes(name)")
+    .eq("specialty", curSpec).order("created_at");
   const f = $("fi").value;
-  let q = sb.from("students").select("id,academic_no,full_name,specialty,enrollment_status,institutes(name)").order("created_at");
   if (f) q = q.eq("institute_id", f);
   const { data = [] } = await q;
-  $("alist").innerHTML = data.length ? `<table><tr><th>المعهد</th><th>الرقم</th><th>الاسم</th><th>التخصص</th><th>الحالة</th><th></th></tr>${
+
+  const byInst = {};
+  data.forEach(s => { const n = s.institutes?.name || "-"; byInst[n] = (byInst[n] || 0) + 1; });
+  $("bydist").innerHTML = table(["المعهد","عدد الطلاب"], Object.entries(byInst).sort().map(([n, c]) => [n, c]));
+
+  $("alist").innerHTML = data.length ? `<table><tr><th>المعهد</th><th>الرقم</th><th>الاسم</th><th>المستوى</th><th>الحالة</th><th></th></tr>${
     data.map(s => `<tr><td>${esc(s.institutes?.name)}</td><td>${esc(s.academic_no)}</td><td>${esc(s.full_name)}</td>
-      <td>${esc(s.specialty)}</td><td>${esc(s.enrollment_status)}</td>
+      <td>${esc(s.level)}</td><td>${esc(s.enrollment_status)}</td>
       <td><button class="light" onclick="editStudent('${s.id}')">تعديل</button>
-      <button class="danger" onclick="deleteStudent('${s.id}')">حذف</button></td></tr>`).join("")}</table>` : "لا يوجد طلاب";
+      <button class="danger" onclick="deleteStudent('${s.id}')">حذف</button></td></tr>`).join("")}</table>` : "لا يوجد طلاب في هذا التخصص";
 }
 
 async function editStudent(id) {
@@ -196,13 +242,14 @@ async function deleteStudent(id) {
 }
 
 async function loadAdminGrades() {
-  const { data = [] } = await sb.from("grades")
-    .select("id,course,semester,score,max_score,students(full_name),institutes(name)").order("created_at", { ascending: false }).limit(300);
-  $("glist").innerHTML = data.length ? `<table><tr><th>المعهد</th><th>الطالب</th><th>المادة</th><th>الفصل</th><th>الدرجة</th><th></th></tr>${
-    data.map(g => `<tr><td>${esc(g.institutes?.name)}</td><td>${esc(g.students?.full_name)}</td><td>${esc(g.course)}</td>
-      <td>${esc(g.semester)}</td><td>${g.score} / ${g.max_score}</td>
-      <td><button class="light" onclick="editGrade('${g.id}', ${g.score})">تعديل</button>
-      <button class="danger" onclick="deleteGrade('${g.id}')">حذف</button></td></tr>`).join("")}</table>` : "لا توجد درجات";
+  if (!curSpec) { $("glist").innerHTML = ""; return; }
+  let q = sb.from("grades")
+    .select("id,course,semester,score,max_score,students!inner(full_name,specialty),institutes(name)")
+    .eq("students.specialty", curSpec).order("created_at", { ascending: false }).limit(300);
+  const f = $("fi").value;
+  if (f) q = q.eq("institute_id", f);
+  const { data = [] } = await q;
+  $("glist").innerHTML = renderGrades(data, "admin");
 }
 
 async function editGrade(id, current) {
@@ -218,6 +265,35 @@ async function deleteGrade(id) {
 }
 
 /* ---------- مساعد ---------- */
+const YEARS = ["السنة الأولى","السنة الثانية","السنة الثالثة"];
+const TERMS = ["الفصل الأول","الفصل الثاني"];
+function renderGrades(rows, mode) {
+  if (!rows.length) return "لا توجد درجات";
+  const order = [];
+  YEARS.forEach(y => TERMS.forEach(t => order.push(`${y} - ${t}`)));
+  const groups = {};
+  rows.forEach(r => { (groups[r.semester || "غير محدد"] ||= []).push(r); });
+  const keys = Object.keys(groups).sort((a, b) => {
+    const ia = order.indexOf(a), ib = order.indexOf(b);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.localeCompare(b);
+  });
+  return keys.map(k => {
+    const list = groups[k].sort((a, b) => (a.students?.full_name || "").localeCompare(b.students?.full_name || "", "ar"));
+    const head = mode === "admin"
+      ? "<th>المعهد</th><th>الطالب</th><th>المادة</th><th>الدرجة</th><th></th>"
+      : "<th>الطالب</th><th>المادة</th><th>الدرجة</th>";
+    const body = list.map(g => {
+      const base = `<td>${esc(g.students?.full_name)}</td><td>${esc(g.course)}</td><td>${g.score} / ${g.max_score}</td>`;
+      if (mode === "admin")
+        return `<tr><td>${esc(g.institutes?.name)}</td>${base}<td>
+          <button class="light" onclick="editGrade('${g.id}', ${g.score})">تعديل</button>
+          <button class="danger" onclick="deleteGrade('${g.id}')">حذف</button></td></tr>`;
+      return `<tr>${base}</tr>`;
+    }).join("");
+    return `<h4>${esc(k)}</h4><table><tr>${head}</tr>${body}</table>`;
+  }).join("");
+}
+
 function table(heads, rows) {
   return `<table><tr>${heads.map(h => `<th>${esc(h)}</th>`).join("")}</tr>${
     rows.map(r => `<tr>${r.map(c => `<td>${esc(c)}</td>`).join("")}</tr>`).join("")}</table>`;
@@ -227,3 +303,4 @@ sb.auth.getSession().then(({ data }) => { if (data.session) start(); });
 </script>
 </body>
 </html>
+function renderTabs() {
